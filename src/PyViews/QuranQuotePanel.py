@@ -49,18 +49,20 @@ class QuranQuotePanel(QFrame):
             label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             column.addWidget(label)
         self.scroll.setWidget(content)
-        QScroller.grabGesture(self.scroll.viewport(), QScroller.TouchGesture)
+        # LeftMouseButtonGesture instead of TouchGesture: touch input arrives
+        # as synthesised mouse events anyway, and Qt's touch-gesture recogniser
+        # can stay stuck in an active state on X11 touch screens, after which
+        # the whole window stops reacting to taps.
+        QScroller.grabGesture(self.scroll.viewport(), QScroller.LeftMouseButtonGesture)
         self.scroll.viewport().installEventFilter(self)
         layout.addWidget(self.scroll, 1)
         self.reference = QLabel()
         self.reference.setObjectName('quran_reference')
         self.reference.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.reference)
-        self.source = QLabel('Bubenheim/Elyas · Tanzil.net')
-        self.source.setObjectName('quran_source')
-        self.source.setAlignment(Qt.AlignCenter)
-        self.source.setToolTip('Arabischer Text: QuranEnc / quran-json. Deutsche Bedeutungsübersetzung: Bubenheim & Elyas / Tanzil.')
-        layout.addWidget(self.source)
+        # The source credit shares the reference line, which leaves room for
+        # the German translation of a short verse without scrolling.
+        self.reference.setToolTip('Arabischer Text: QuranEnc / quran-json. Deutsche Bedeutungsübersetzung: Bubenheim & Elyas / Tanzil.')
         self.resume_at = time.monotonic() + 12
         self.timer = QTimer(self)
         self.timer.setInterval(60)
@@ -70,7 +72,7 @@ class QuranQuotePanel(QFrame):
     def set_verse(self, arabic, translation, reference):
         self.arabic.setText(arabic_display_text(arabic))
         self.translation.setText(translation)
-        self.reference.setText(reference)
+        self.reference.setText(f"{reference}  ·  Bubenheim/Elyas, Tanzil.net")
         self.scroll.verticalScrollBar().setValue(0)
         self.resume_at = time.monotonic() + 12
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSize, QSettings, QThreadPool, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QProcess, QProcessEnvironment, QSize, QSettings, QThreadPool, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -49,6 +49,12 @@ from HelperClasses.WebScraperClass import WebScraperClass
 from HelperClasses.ApplicationUpdateService import ApplicationUpdateService
 from HelperClasses.AdhanAudioProfile import load_adhan_profiles
 from HelperClasses.PrayerTimeFreshness import fallback_horizon_after_request, is_critical_stale
+from HelperClasses.PrayerSchedule import (
+    ACTUAL_PRAYER_INDICES,
+    SHURUQ,
+    PrayerDay,
+    format_duration,
+)
 
 
 class VisualEffectsPreview(QFrame):
@@ -140,7 +146,9 @@ class SettingsDialog(QDialog):
             self.setMinimumSize(min(1180, width), min(720, height))
         else:
             self.setMinimumSize(940, 560)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        # Stay above the always-on-top clock window. A modal dialog that ends
+        # up hidden behind it blocks every tap and looks like dead touch.
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
 
         dialog_layout = QVBoxLayout(self)
         dialog_layout.setContentsMargins(0, 0, 0, 0)
@@ -222,8 +230,9 @@ class SettingsDialog(QDialog):
             self.profile_buttons[profile] = button
             profile_row.addWidget(button)
         form.addRow("Displayprofil", profile_row)
-        from HelperClasses.QuranCorpus import SELECTED_REFERENCES
+        from HelperClasses.QuranCorpus import SELECTED_REFERENCES, SHORT_REFERENCES
         self.quran_collection = QComboBox()
+        self.quran_collection.addItem(f"Kurze bekannte Verse ({len(SHORT_REFERENCES)})", "short")
         self.quran_collection.addItem(f"Ausgewählte Verse ({len(SELECTED_REFERENCES)})", "selected")
         self.quran_collection.addItem("Gesamter Koran (6.236 Verse)", "all")
         form.addRow("Tägliches Koran-Zitat", self.quran_collection)
@@ -400,10 +409,11 @@ class SettingsDialog(QDialog):
 
 class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
     # Diyanet order: Fajr/Imsak, sunrise, Dhuhr, Asr, Maghrib, Isha.
-    ACTUAL_PRAYER_INDICES = (0, 2, 3, 4, 5)
+    ACTUAL_PRAYER_INDICES = ACTUAL_PRAYER_INDICES
     PRAYER_NAMES = ("FAJR", "SHURŪQ", "DHUHR", "ASR", "MAGHRIB", "ISHA")
     DISPLAY_SCALES = {"7 Zoll": 1.0, "10 Zoll": 1.42, "14 Zoll": 1.28}
     CRITICAL_STALE_AFTER = timedelta(days=7)
+    SETTINGS_IDLE_TIMEOUT_MS = 3 * 60 * 1000
 
     def __init__(self):
         super().__init__()
@@ -423,7 +433,12 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.volume = self.settings.value("volume", 100, int)
         self.brightness = self.settings.value("brightness", 100, int)
         self.display_profile = self.settings.value("displayProfile", "7 Zoll", str)
-        self.quran_collection = self.settings.value("quranCollection", "selected", str)
+        self.quran_collection = self.settings.value("quranCollection", "short", str)
+        if self.quran_collection == "selected" and not self.settings.contains("quranCollectionChosen"):
+            # Earlier versions saved "selected" as the silent default. Move
+            # those installations to the new short collection once; a choice
+            # made in the settings afterwards is kept.
+            self.quran_collection = "short"
         self.hijri_adjustment = self.settings.value("hijriAdjustment", -1, int)
         self.ornament_speed = self.settings.value("ornamentSpeed", 100, int)
         self.particle_speed = self.settings.value("particleSpeed", 100, int)
@@ -456,11 +471,18 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.adhan_visualizer_timer.timeout.connect(self._update_adhan_visualizer)
         self.previewing_adhan = False
         self.settings_dialog = None
+        self._settings_idle_timer = QTimer(self)
+        self._settings_idle_timer.setSingleShot(True)
+        self._settings_idle_timer.setInterval(self.SETTINGS_IDLE_TIMEOUT_MS)
+        self._settings_idle_timer.timeout.connect(self._close_idle_settings)
         self.adhan_blink_timer = QTimer(self)
         self.adhan_blink_timer.setInterval(450)
         self.adhan_blink_timer.timeout.connect(self._toggle_adhan_blink)
         self.adhan_blink_visible = False
         self.active_prayer_index = None
+        self.next_prayer_index = None
+        self._prayer_styles_applied = False
+        self.prayer_day = None
 
         self.scraper = WebScraperClass()
         self.prayer_times = {}
@@ -520,9 +542,13 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.wifi_status_button.clicked.connect(self.open_settings)
         self.wifi_status_button.setCursor(QCursor(Qt.PointingHandCursor))
 
+        # Single-shot timer re-armed on every tick so updates land right after
+        # each full second instead of drifting against the wall clock.
         self.clock_timer = QTimer(self)
-        self.clock_timer.timeout.connect(self.update_clock)
-        self.clock_timer.start(1000)
+        self.clock_timer.setSingleShot(True)
+        self.clock_timer.setTimerType(Qt.PreciseTimer)
+        self.clock_timer.timeout.connect(self._clock_tick)
+        self._schedule_next_tick()
 
         self.retry_timer = QTimer(self)
         self.retry_timer.setInterval(5 * 60 * 1000)
@@ -534,6 +560,35 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.update_clock()
         self._load_cached_prayer_times()
         self.refresh_data()
+
+    def _ensure_stays_on_top(self, on_top):
+        """Change the always-on-top flag only when needed.
+
+        setWindowFlag() recreates the native window. Doing that on every
+        settings close briefly unmaps the kiosk window and can leave the X11
+        touch input attached to a window that no longer exists.
+        """
+        if bool(self.windowFlags() & Qt.WindowStaysOnTopHint) != on_top:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
+        if not self.isFullScreen() or not self.isVisible():
+            self.showFullScreen()
+
+    def _close_idle_settings(self):
+        """Close a forgotten settings dialog so the clock never stays blocked."""
+        dialog = self.settings_dialog
+        if dialog is None or self.update_installing or self.external_settings_process is not None:
+            return
+        if self.previewing_adhan:
+            self._settings_idle_timer.start()
+            return
+        dialog.reject()
+
+    def eventFilter(self, watched, event):
+        if self.settings_dialog is not None and event.type() in (
+            QEvent.MouseButtonPress, QEvent.TouchBegin, QEvent.KeyPress, QEvent.Wheel
+        ):
+            self._settings_idle_timer.start()
+        return super().eventFilter(watched, event)
 
     @Slot()
     def open_settings(self):
@@ -553,7 +608,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
             self.particle_reaction,
             self,
         )
-        dialog.quran_collection.setCurrentIndex(1 if self.quran_collection == "all" else 0)
+        dialog.quran_collection.setCurrentIndex(max(0, dialog.quran_collection.findData(self.quran_collection)))
         dialog.setStyleSheet(self.styleSheet())
         dialog.test_adhan_requested.connect(
             lambda: self._toggle_adhan_preview(dialog)
@@ -572,6 +627,12 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         dialog.check_update_button.setDisabled(self.actions.busy("update") or self.update_installing)
         dialog.update_status.setText(self.update_message)
         dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        # Watch for taps only while the dialog is open (an application-wide
+        # Python event filter would cost CPU on every paint of the animations).
+        QApplication.instance().installEventFilter(self)
+        self._settings_idle_timer.start()
         self._check_update_status(dialog)
 
     @Slot(int)
@@ -580,9 +641,11 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         if dialog is None:
             return
         self.settings_dialog = None
+        self._settings_idle_timer.stop()
+        QApplication.instance().removeEventFilter(self)
         dialog.deleteLater()
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.showFullScreen()
+        self._ensure_stays_on_top(True)
+        self.activateWindow()
         if self.previewing_adhan:
             self.audio_player.stop()
             self.previewing_adhan = False
@@ -605,6 +668,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.settings.setValue("displayProfile", self.display_profile)
         self.settings.setValue("hijriAdjustment", self.hijri_adjustment)
         self.settings.setValue("quranCollection", self.quran_collection)
+        self.settings.setValue("quranCollectionChosen", True)
         self.settings.setValue("ornamentSpeed", self.ornament_speed)
         self.settings.setValue("particleSpeed", self.particle_speed)
         self.settings.setValue("particleDensity", self.particle_density)
@@ -724,7 +788,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         dialog.setObjectName("touch_message_dialog")
         dialog.setWindowTitle(title)
         dialog.setModal(True)
-        dialog.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        dialog.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         screen = dialog.screen() or QApplication.primaryScreen()
         available_width = screen.availableGeometry().width() if screen else 1280
         dialog_width = min(980, round(available_width * 0.82))
@@ -834,8 +898,11 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
                 #next_day_asr, #next_day_magrb, #next_day_isha { font-size: 36px; }
                 #next_day_fajr_time, #next_day_shroq_time, #next_day_zohr_time,
                 #next_day_asr_time, #next_day_magrb_time, #next_day_isha_time {
-                    font-size: 64px;
+                    font-size: 50px;
                 }
+                #todayPanel QGroupBox QLabel#prayerBadge { font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+                #next_prayer_progress { min-height: 9px; max-height: 9px; border-radius: 4px; }
+                #next_prayer_progress::chunk { border-radius: 4px; }
                 #refresh_button, #settings_button { font-size: 38px; border-radius: 34px; }
                 #wifi_status_button { border-radius: 22px; }
                 #settings_title { font-size: 42px; }
@@ -868,16 +935,24 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         for label, lines in ((self.retry_time, 1 if profile == "10 Zoll" else 2), (self.fallback_horizon, 1)):
             label.ensurePolished()
             label.setFixedHeight(label.fontMetrics().lineSpacing() * lines + 6)
+        fallback_metrics = self.fallback_horizon.fontMetrics()
+        self.fallback_horizon.setFixedWidth(
+            fallback_metrics.horizontalAdvance("Fallback noch 7 Tage verfügbar") + 12
+        )
         self.last_updated_descrition.ensurePolished()
         metrics = self.last_updated_descrition.fontMetrics()
         self.last_updated_descrition.setFixedWidth(
             max(metrics.horizontalAdvance(text) for text in ("AKTUELL", "GESPEICHERT", "VERALTET")) + 8
         )
         is_ten_inch = profile == "10 Zoll"
-        ornament_size = 370 if is_ten_inch else round(154 * scale)
+        # The artwork keeps its approved size; the widget is a little larger
+        # so the Adhan halo has room to fade out instead of being cut off.
+        artwork_size = 370 if is_ten_inch else round(154 * scale)
+        ornament_size = round(artwork_size * 1.12)
         self.islamic_ornament.setFixedSize(ornament_size, ornament_size)
-        self.time_panel.setMinimumHeight(ornament_size + (0 if is_ten_inch else 18))
-        self.quran_panel.setFixedHeight(132 if is_ten_inch else round(110 * scale))
+        self.islamic_ornament.set_artwork_fraction(artwork_size / ornament_size)
+        self.time_panel.setMinimumHeight(artwork_size + (0 if is_ten_inch else 18))
+        self.quran_panel.setFixedHeight(150 if is_ten_inch else round(110 * scale))
         self.clockPanel.set_particle_size(1.55 if is_ten_inch else 1.0)
         self.clockPanel.layout().setContentsMargins(24, 15, 24, 8 if is_ten_inch else 16)
         if is_ten_inch:
@@ -894,7 +969,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.settings_button.setFixedSize(control_size, control_size)
         self.wifi_status_button.setFixedSize(58 if is_ten_inch else 28, 58 if is_ten_inch else 28)
         self.led_sign.setFixedSize(32 if is_ten_inch else 18, 42 if is_ten_inch else 24)
-        self.last_updated_time.setMinimumWidth(220 if is_ten_inch else 132)
+        self.last_updated_time.setMinimumWidth(0)
 
         # Font scaling alone leaves most of a 1920 x 1200 panel unused because
         # Qt keeps the tomorrow panel and prayer cards at their compact size
@@ -1023,8 +1098,9 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         # Allow the external window to receive touch/focus instead of keeping
         # the frameless kiosk or its modal dialog in front of it.
         dialog.setWindowModality(Qt.NonModal)
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
-        self.showFullScreen()
+        self._settings_idle_timer.stop()
+        self._ensure_stays_on_top(False)
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, False)
         dialog.show()
         process.start(command[0], command[1:])
 
@@ -1051,8 +1127,15 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         if process is not None:
             self.external_settings_process = None
             process.deleteLater()
-        if self.settings_dialog is not None:
-            self.settings_dialog.wifi_button.setEnabled(True)
+        dialog = self.settings_dialog
+        if dialog is not None:
+            dialog.wifi_button.setEnabled(True)
+            # Bring the settings back in front once the system window is gone.
+            dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            self._settings_idle_timer.start()
 
     @Slot()
     def refresh_data(self):
@@ -1210,51 +1293,86 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
             except OSError:
                 pass
 
+    def _schedule_next_tick(self):
+        milliseconds = datetime.now().microsecond // 1000
+        self.clock_timer.start(1000 - milliseconds + 5)
+
+    def _clock_tick(self):
+        try:
+            self.update_clock()
+        finally:
+            self._schedule_next_tick()
+
     def update_clock(self):
         now = datetime.now()
         self.current_time.setText(now.strftime("%H:%M"))
-        self.current_location.setText("BERLIN")
         self.current_date.setText(self._german_date(now))
         self._update_islamic_content(now)
 
         if self.last_daily_refresh_attempt_date != now.date():
+            # Switch to the cached times of the new date at once instead of
+            # showing yesterday's times until the network request finishes.
+            if self.prayer_times_cache and self.last_fetch_date != now.date():
+                self._activate_cached_date(now.date())
             self.refresh_data()
         if self.prayer_times and self.prayer_times_are_current:
             self._update_prayer_state(now)
-        elif self.prayer_times:
+        else:
             self.rest_time_description.setText("NÄCHSTES GEBET")
             self.rest_time.setText("--:--:--")
+            self.next_prayer_progress.setValue(0)
+            self._style_active_prayer(None, None)
+            self._update_next_badge(None, 0)
+
+    def _current_prayer_day(self, now):
+        """Parse the active day's times once instead of on every tick."""
+        if self.prayer_day is None or self.prayer_day.day != now.date():
+            try:
+                day = PrayerDay.from_data(self.prayer_times)
+            except (IndexError, KeyError, TypeError, ValueError):
+                return None
+            if day.day != now.date():
+                return None
+            self.prayer_day = day
+        return self.prayer_day
 
     def _update_prayer_state(self, now):
-        today = now.date()
-        events = []
-        for index in self.ACTUAL_PRAYER_INDICES:
-            prayer_at = datetime.combine(
-                today, datetime.strptime(self.prayer_times["Prayers"][index], "%H:%M").time()
-            )
-            events.append((prayer_at, index))
-        tomorrow_fajr = datetime.combine(
-            today + timedelta(days=1),
-            datetime.strptime(self.prayer_times["nextDayPrayers"]["prayers"][0], "%H:%M").time(),
+        prayer_day = self._current_prayer_day(now)
+        if prayer_day is None:
+            self.rest_time_description.setText("NÄCHSTES GEBET")
+            self.rest_time.setText("--:--:--")
+            return
+        state = prayer_day.state_at(now)
+        remaining = state.remaining_seconds(now)
+        next_time = self.prayer_times["nextDayPrayers"]["prayers"][0] if state.next_is_tomorrow \
+            else self.prayer_times["Prayers"][state.next_index]
+        self.rest_time_description.setText(
+            f"NÄCHSTES GEBET · {self.PRAYER_NAMES[state.next_index]} · {next_time}"
         )
-        next_at, next_index = next(
-            ((prayer_at, index) for prayer_at, index in events if prayer_at > now),
-            (tomorrow_fajr, 0),
-        )
-        remaining = max(0, int((next_at - now).total_seconds()))
-        self.rest_time_description.setText(f"NÄCHSTES GEBET · {self.PRAYER_NAMES[next_index]}")
-        self.rest_time.setText(
-            f"{remaining // 3600:02d}:{remaining % 3600 // 60:02d}:{remaining % 60:02d}"
-        )
+        self.rest_time.setText(format_duration(remaining))
+        self.next_prayer_progress.setValue(round(state.progress(now) * 1000))
 
-        active_index = next((index for prayer_at, index in reversed(events) if prayer_at <= now), 5)
-        self._style_active_prayer(active_index)
+        next_row = None if state.next_is_tomorrow else state.next_index
+        self._style_active_prayer(state.active_index, next_row)
+        self._update_next_badge(next_row, remaining)
 
-        for prayer_at, index in events:
-            adhan_key = (prayer_at.date(), index)
-            if 0 <= (now - prayer_at).total_seconds() < 1.5 and self.last_adhan_key != adhan_key:
-                self.last_adhan_key = adhan_key
-                self._call_to_prayer(index)
+        due = prayer_day.due_adhan(now, self.last_adhan_key)
+        if due is not None:
+            self.last_adhan_key, index = due
+            self._call_to_prayer(index)
+
+    def _update_next_badge(self, next_index, remaining):
+        for index, badge in enumerate(self.prayer_badges):
+            if index == self.active_prayer_index:
+                text = "JETZT"
+            elif index == next_index:
+                text = f"IN {remaining // 3600:d}:{remaining % 3600 // 60:02d} H"
+            elif index == SHURUQ:
+                text = "SONNENAUFGANG"
+            else:
+                text = ""
+            if badge.text() != text:
+                badge.setText(text)
 
     def _call_to_prayer(self, index):
         path = self.fajr_adhan_path if index == 0 else self.adhan_path
@@ -1277,7 +1395,9 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
             if self.active_adhan_profile is not None
             else 0.0
         )
-        factor = 0.62 if target > self.adhan_visual_level else 0.22
+        # The profile is already smoothed; follow it closely so the ornament
+        # visibly reacts to each phrase of the Adhan.
+        factor = 0.85 if target > self.adhan_visual_level else 0.45
         self.adhan_visual_level += (target - self.adhan_visual_level) * factor
         if self.active_adhan_profile is None and self.adhan_visual_level < 0.005:
             self.adhan_visual_level = 0.0
@@ -1319,29 +1439,43 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
 
     def _apply_adhan_blink(self):
         for index, box in enumerate(self.prayer_boxes):
-            box.setProperty(
-                "adhanBlink",
-                self.adhan_blink_visible and index == self.active_prayer_index,
-            )
-            box.style().unpolish(box)
-            box.style().polish(box)
-            box.update()
+            blink = self.adhan_blink_visible and index == self.active_prayer_index
+            if box.property("adhanBlink") == blink:
+                continue
+            box.setProperty("adhanBlink", blink)
+            self._repolish(box)
 
-    def _style_active_prayer(self, active_index):
+    def _style_active_prayer(self, active_index, next_index=None):
+        # Re-polishing six boxes every second is expensive on a Raspberry Pi:
+        # only touch the style when the highlighted rows actually change.
+        if (active_index, next_index) == (self.active_prayer_index, self.next_prayer_index) \
+                and self._prayer_styles_applied:
+            return
+        self._prayer_styles_applied = True
         self.active_prayer_index = active_index
+        self.next_prayer_index = next_index
         for index, box in enumerate(self.prayer_boxes):
-            box.setProperty("activePrayer", index == active_index and index != 1)
-            box.setProperty("sunrise", index == 1)
-            box.style().unpolish(box)
-            box.style().polish(box)
-            box.update()
+            box.setProperty("activePrayer", index == active_index and index != SHURUQ)
+            box.setProperty("nextPrayer", index == next_index and index != active_index)
+            box.setProperty("sunrise", index == SHURUQ)
+            self._repolish(box)
+            for child in box.findChildren(QLabel):
+                self._repolish(child)
+
+    @staticmethod
+    def _repolish(widget):
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
 
     def _update_midnight(self):
-        maghrib = datetime.strptime(self.prayer_times["Prayers"][4], "%H:%M")
-        fajr = datetime.strptime(
-            self.prayer_times["nextDayPrayers"]["prayers"][0], "%H:%M"
-        ) + timedelta(days=1)
-        self.midnight_time.setText((maghrib + (fajr - maghrib) / 2).strftime("%H:%M"))
+        self.prayer_day = None  # new data: parse again on the next tick
+        try:
+            midnight = PrayerDay.from_data(self.prayer_times).islamic_midnight()
+        except (IndexError, KeyError, TypeError, ValueError):
+            self.midnight_time.setText("--:--")
+            return
+        self.midnight_time.setText(midnight.strftime("%H:%M"))
 
     @staticmethod
     def _german_date(value):

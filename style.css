@@ -121,7 +121,7 @@ QLabel {
 #update_status_panel {
     background-color: rgba(21, 54, 61, 0.92);
     border: 1px solid rgba(104, 168, 164, 0.62);
-    border-radius: 8px;
+    border-radius: 17px;
 }
 
 #last_updated_time {
@@ -235,6 +235,44 @@ QGroupBox[sunrise="true"] {
     border-color: rgba(211, 169, 92, 0.35);
 }
 
+/* The upcoming prayer is the most important information after the clock. */
+#todayPanel QGroupBox[nextPrayer="true"] {
+    background-color: rgba(16, 58, 62, 0.96);
+    border: 2px solid #52ead1;
+}
+
+#todayPanel QGroupBox[nextPrayer="true"] QLabel[prayerTime="true"] {
+    color: #52ead1;
+}
+
+#todayPanel QGroupBox QLabel#prayerBadge {
+    color: #a89766;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+#todayPanel QGroupBox[nextPrayer="true"] QLabel#prayerBadge {
+    color: #52ead1;
+}
+
+#todayPanel QGroupBox[activePrayer="true"] QLabel#prayerBadge {
+    color: #f0c765;
+}
+
+#next_prayer_progress {
+    background-color: rgba(7, 18, 23, 0.85);
+    border: none;
+    border-radius: 3px;
+    max-height: 6px;
+    min-height: 6px;
+}
+
+#next_prayer_progress::chunk {
+    background-color: #52ead1;
+    border-radius: 3px;
+}
+
 #next_day_prayers_box {
     margin-top: 0;
 }
@@ -254,8 +292,8 @@ QGroupBox[sunrise="true"] {
 
 #next_day_fajr_box, #next_day_shroq_box, #next_day_zohr_box,
 #next_day_asr_box, #next_day_magrb_box, #next_day_isha_box {
-    background-color: rgba(12, 43, 49, 0.94);
-    border: 1px solid rgba(100, 184, 169, 0.90);
+    background-color: rgba(10, 34, 39, 0.90);
+    border: 1px solid rgba(100, 184, 169, 0.40);
     border-radius: 12px 12px 4px 4px;
 }
 
@@ -267,16 +305,16 @@ QGroupBox[sunrise="true"] {
 
 #next_day_fajr, #next_day_shroq, #next_day_zohr,
 #next_day_asr, #next_day_magrb, #next_day_isha {
-    color: #e6f1f3;
+    color: #8fa9a5;
     font-size: 16px;
     font-weight: 800;
 }
 
 #next_day_fajr_time, #next_day_shroq_time, #next_day_zohr_time,
 #next_day_asr_time, #next_day_magrb_time, #next_day_isha_time {
-    color: #fffaf0;
-    font-size: 29px;
-    font-weight: 800;
+    color: #cfdcd9;
+    font-size: 25px;
+    font-weight: 700;
 }
 
 #retry_time {

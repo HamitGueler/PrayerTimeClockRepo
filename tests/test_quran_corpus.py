@@ -16,7 +16,7 @@ def test_complete_original_corpus_and_exact_arabic_german_pairing():
 
 def test_daily_selection_is_stable_and_does_not_repeat_within_cycle():
     day = date(2026, 9, 7)
-    for mode in ('selected', 'all'):
+    for mode in ('short', 'selected', 'all'):
         order = reference_order(mode)
         assert len(order) >= 100
         seen = [verse_for_day(day + timedelta(days=i), mode)[2] for i in range(len(order))]
@@ -54,3 +54,16 @@ def test_bundled_font_covers_every_displayed_quran_character(qapp):
     characters = {c for arabic, _, _ in corpus().values() for c in arabic_display_text(arabic) if not c.isspace()}
     assert font.isValid()
     assert all(font.supportsCharacter(ord(c)) for c in characters)
+
+
+def test_short_collection_is_large_complete_and_short():
+    import unicodedata
+    from HelperClasses.QuranCorpus import DEFAULT_COLLECTION, SHORT_REFERENCES
+    assert DEFAULT_COLLECTION == 'short'
+    assert len(SHORT_REFERENCES) >= 100
+    assert {'94:5', '94:6', '2:152', '112:1'} <= set(SHORT_REFERENCES)
+    verses = corpus()
+    for ref in SHORT_REFERENCES:
+        arabic, german, _ = verses[ref]
+        letters = [c for c in arabic if not unicodedata.category(c).startswith('M')]
+        assert len(letters) <= 75 and len(german) <= 125, ref

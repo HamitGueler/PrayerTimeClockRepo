@@ -42,7 +42,9 @@ class ApplicationUpdateService:
         if revision.returncode:
             return False, "Update-Version konnte nicht eindeutig bestimmt werden."
         target = revision.stdout.strip()
-        dirty = self._run(["git", "status", "--porcelain"])
+        # Only tracked files count: the local prayer-time cache and other
+        # runtime files are untracked and must not block every update.
+        dirty = self._run(["git", "status", "--porcelain", "--untracked-files=no"])
         if dirty.returncode or dirty.stdout.strip():
             return False, "Lokale Änderungen verhindern ein sicheres Update."
         ancestor = self._run(

@@ -144,7 +144,10 @@ def test_cancel_restores_brightness_and_all_profile_switches_reset_layout(clock,
     for profile in ('7 Zoll', '14 Zoll', '10 Zoll'):
         clock._apply_display_profile(profile)
         assert clock.quran_panel.height() > 0
-    assert clock.islamic_ornament.width() == 370
+    # The artwork keeps 370 px; the widget adds room for the Adhan halo.
+    ornament = clock.islamic_ornament
+    assert round(ornament.width() * ornament._artwork_fraction) == 370
+    assert ornament.width() > 370
 
 
 def test_hardware_error_delivers_failure_and_accepts_next_request(qapp):
@@ -162,3 +165,12 @@ def test_hardware_error_delivers_failure_and_accepts_next_request(qapp):
     wait_until(lambda: len(received) == 2)
     assert received[1] == (60, True, None)
     action.deleteLater()
+
+
+def test_forgotten_settings_dialog_closes_and_unblocks_the_clock(clock):
+    clock.open_settings()
+    dialog = clock.settings_dialog
+    assert dialog is not None
+    assert dialog.windowFlags() & Qt.WindowStaysOnTopHint
+    clock._close_idle_settings()
+    assert clock.settings_dialog is None
