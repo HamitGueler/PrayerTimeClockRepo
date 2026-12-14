@@ -169,3 +169,7 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Runtime data written by the clock
+src/prayer_times_cache.json
+src/prayer_times_cache.json.tmp

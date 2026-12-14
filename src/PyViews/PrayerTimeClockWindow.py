@@ -4,6 +4,7 @@ from PyViews.QuranQuotePanel import QuranQuotePanel
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
+    QProgressBar,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -582,12 +583,10 @@ class Ui_MainWindow:
 
         self.update_status_panel = QWidget()
         self.update_status_panel.setObjectName("update_status_panel")
-        update_status_layout = QVBoxLayout(self.update_status_panel)
-        update_status_layout.setContentsMargins(9, 3, 8, 3)
-        update_status_layout.setSpacing(0)
-        update_status_top = QHBoxLayout()
-        update_status_top.setSpacing(6)
-        update_status_layout.addLayout(update_status_top)
+        # One compact line: status, time of the last update, WLAN.
+        update_status_top = QHBoxLayout(self.update_status_panel)
+        update_status_top.setContentsMargins(12, 2, 4, 2)
+        update_status_top.setSpacing(10)
 
         self.led_sign = QLabel("●")
         self.led_sign.setObjectName("led_sign")
@@ -602,8 +601,7 @@ class Ui_MainWindow:
         update_status_top.addWidget(self.last_updated_descrition)
         self.last_updated_time = QLabel()
         self.last_updated_time.setObjectName("last_updated_time")
-        self.last_updated_time.setMinimumWidth(132)
-        self.last_updated_time.setAlignment(Qt.AlignCenter)
+        self.last_updated_time.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         update_status_top.addWidget(self.last_updated_time)
 
         self.wifi_status_button = QPushButton()
@@ -614,12 +612,11 @@ class Ui_MainWindow:
 
         self.fallback_horizon = QLabel()
         self.fallback_horizon.setObjectName("fallback_horizon")
-        self.fallback_horizon.setAlignment(Qt.AlignCenter)
+        self.fallback_horizon.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.fallback_horizon.hide()
         policy = self.fallback_horizon.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.fallback_horizon.setSizePolicy(policy)
-        update_status_layout.addWidget(self.fallback_horizon)
         status_row.addWidget(self.update_status_panel)
 
         self.refresh_button = QPushButton()
@@ -679,6 +676,11 @@ class Ui_MainWindow:
         self.rest_time = QLabel()
         self.rest_time.setObjectName("rest_time")
         next_col.addWidget(self.rest_time)
+        self.next_prayer_progress = QProgressBar()
+        self.next_prayer_progress.setObjectName("next_prayer_progress")
+        self.next_prayer_progress.setRange(0, 1000)
+        self.next_prayer_progress.setTextVisible(False)
+        next_col.addWidget(self.next_prayer_progress)
         # Match the approved 1024 px preview: the countdown owns roughly
         # three fifths of the row and the midnight block begins clearly in
         # the right-hand part of the clock panel.
@@ -704,7 +706,13 @@ class Ui_MainWindow:
         policy = QSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         policy.setRetainSizeWhenHidden(True)
         self.retry_time.setSizePolicy(policy)
-        layout.addWidget(self.retry_time)
+        # Error text and remaining fallback share one line below the
+        # countdown, so the status pill at the top stays a single line.
+        warning_row = QHBoxLayout()
+        warning_row.setSpacing(12)
+        warning_row.addWidget(self.retry_time, 1)
+        warning_row.addWidget(self.fallback_horizon)
+        layout.addLayout(warning_row)
 
         self.quran_panel = QuranQuotePanel()
         self.quran_arabic = self.quran_panel.arabic
@@ -723,6 +731,7 @@ class Ui_MainWindow:
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
 
+        self.prayer_badges = []
         for key, title_text in self.PRAYERS:
             box = QGroupBox()
             box.setObjectName(f"{key}_box")
@@ -731,12 +740,20 @@ class Ui_MainWindow:
 
             name = QLabel(title_text)
             name.setObjectName(f"current_day_{key}")
+            badge = QLabel("")
+            badge.setObjectName("prayerBadge")
+            name_column = QVBoxLayout()
+            name_column.setSpacing(0)
+            name_column.addWidget(name)
+            name_column.addWidget(badge)
             time = QLabel("00:00")
             time.setObjectName(f"current_day_{key}_time")
+            time.setProperty("prayerTime", True)
             time.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            row.addWidget(name)
+            row.addLayout(name_column)
             row.addStretch()
             row.addWidget(time)
+            self.prayer_badges.append(badge)
             setattr(self, f"current_day_{key}", name)
             setattr(self, f"current_day_{key}_time", time)
             setattr(self, f"{key}_box", box)

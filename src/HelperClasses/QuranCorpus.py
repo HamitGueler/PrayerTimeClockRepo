@@ -37,6 +37,28 @@ SELECTED_REFERENCES = tuple('''
 '''.split())
 
 
+# Default collection: short, well-known verses that read well at a glance on
+# the clock (for example 94:5-6 "with hardship comes ease"). Every entry is
+# still a complete verse from the packaged corpus; nothing is shortened.
+# Limits used when this list was built: at most 75 Arabic letters (without
+# vowel marks) and 125 characters of German translation.
+SHORT_REFERENCES = tuple('''
+1:1 1:2 1:5 1:6 2:45 2:152 2:153 3:102 3:139 3:200 4:28 6:162 7:55 7:199 7:204 9:119 10:62
+11:90 11:115 12:92 14:41 15:49 15:99 16:128 17:81 20:14 20:25 20:46 21:107 22:77 23:1 23:97
+23:118 25:58 26:83 29:57 33:41 33:70 35:15 36:58 36:82 37:180 37:181 37:182 42:19 42:43 43:14
+47:7 51:50 51:55 51:56 51:58 53:39 54:17 55:13 55:26 55:27 55:60 56:74 61:2 64:13 67:1 68:4
+70:5 71:10 73:8 73:9 75:22 76:9 76:25 84:6 85:14 87:1 87:14 87:16 87:17 89:27 89:28 89:29 91:9
+91:10 92:21 93:3 93:4 93:5 93:9 93:10 93:11 94:5 94:6 94:7 94:8 95:4 96:1 96:3 96:4 96:5 97:3
+97:5 99:7 99:8 103:1 103:2 108:1 109:6 110:3 112:1 112:2 112:3 112:4 113:1 114:1
+'''.split())
+
+COLLECTIONS = {
+    'short': SHORT_REFERENCES,
+    'selected': SELECTED_REFERENCES,
+}
+DEFAULT_COLLECTION = 'short'
+
+
 @lru_cache(maxsize=1)
 def corpus():
     chapters = json.loads((DATA / 'quran-arabic.json').read_text(encoding='utf-8'))
@@ -56,15 +78,15 @@ def corpus():
     return result
 
 
-@lru_cache(maxsize=2)
-def reference_order(collection='selected'):
-    references = tuple(corpus()) if collection == 'all' else SELECTED_REFERENCES
+@lru_cache(maxsize=3)
+def reference_order(collection=DEFAULT_COLLECTION):
+    references = tuple(corpus()) if collection == 'all' else COLLECTIONS.get(collection, SHORT_REFERENCES)
     if len(set(references)) != len(references) or any(ref not in corpus() for ref in references):
         raise ValueError('Invalid verse selection')
     # Stable shuffle across suras, with no repetition until the entire cycle ends.
     return tuple(sorted(references, key=lambda ref: hashlib.sha256(f'prayerclock-v1:{ref}'.encode()).digest()))
 
 
-def verse_for_day(day, collection='selected'):
+def verse_for_day(day, collection=DEFAULT_COLLECTION):
     order = reference_order(collection)
     return corpus()[order[day.toordinal() % len(order)]]

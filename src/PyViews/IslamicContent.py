@@ -70,7 +70,7 @@ def get_hijri_info(value, adjustment=None):
     }
 
 
-def daily_verse(value, collection="selected"):
+def daily_verse(value, collection="short"):
     from HelperClasses.QuranCorpus import verse_for_day
     try:
         return verse_for_day(value, collection)
