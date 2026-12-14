@@ -37,3 +37,15 @@ class AdhanAudioProfileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileDynamicsTest(unittest.TestCase):
+    def test_packaged_profiles_have_visible_dynamics(self):
+        # The ornament can only react if the profile actually moves: the old
+        # profiles sat between 0.8 and 1.0 for most of the recording.
+        directory = Path(__file__).resolve().parents[1] / "src" / "AudioProfiles"
+        for name, profile in load_adhan_profiles(str(directory)).items():
+            audible = sorted(value for value in profile.values if value > 0.02)
+            spread = audible[int(len(audible) * 0.9)] - audible[int(len(audible) * 0.1)]
+            self.assertGreater(spread, 0.35, name)
+            self.assertLessEqual(profile.interval_ms, 50, name)

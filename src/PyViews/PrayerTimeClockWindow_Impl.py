@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QSize, QSettings, QThreadPool, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QProcess, QProcessEnvironment, QSize, QSettings, QThreadPool, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QCursor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -146,7 +146,9 @@ class SettingsDialog(QDialog):
             self.setMinimumSize(min(1180, width), min(720, height))
         else:
             self.setMinimumSize(940, 560)
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        # Stay above the always-on-top clock window. A modal dialog that ends
+        # up hidden behind it blocks every tap and looks like dead touch.
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
 
         dialog_layout = QVBoxLayout(self)
         dialog_layout.setContentsMargins(0, 0, 0, 0)
@@ -411,6 +413,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
     PRAYER_NAMES = ("FAJR", "SHURŪQ", "DHUHR", "ASR", "MAGHRIB", "ISHA")
     DISPLAY_SCALES = {"7 Zoll": 1.0, "10 Zoll": 1.42, "14 Zoll": 1.28}
     CRITICAL_STALE_AFTER = timedelta(days=7)
+    SETTINGS_IDLE_TIMEOUT_MS = 3 * 60 * 1000
 
     def __init__(self):
         super().__init__()
@@ -468,6 +471,10 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self.adhan_visualizer_timer.timeout.connect(self._update_adhan_visualizer)
         self.previewing_adhan = False
         self.settings_dialog = None
+        self._settings_idle_timer = QTimer(self)
+        self._settings_idle_timer.setSingleShot(True)
+        self._settings_idle_timer.setInterval(self.SETTINGS_IDLE_TIMEOUT_MS)
+        self._settings_idle_timer.timeout.connect(self._close_idle_settings)
         self.adhan_blink_timer = QTimer(self)
         self.adhan_blink_timer.setInterval(450)
         self.adhan_blink_timer.timeout.connect(self._toggle_adhan_blink)
@@ -554,6 +561,35 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         self._load_cached_prayer_times()
         self.refresh_data()
 
+    def _ensure_stays_on_top(self, on_top):
+        """Change the always-on-top flag only when needed.
+
+        setWindowFlag() recreates the native window. Doing that on every
+        settings close briefly unmaps the kiosk window and can leave the X11
+        touch input attached to a window that no longer exists.
+        """
+        if bool(self.windowFlags() & Qt.WindowStaysOnTopHint) != on_top:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, on_top)
+        if not self.isFullScreen() or not self.isVisible():
+            self.showFullScreen()
+
+    def _close_idle_settings(self):
+        """Close a forgotten settings dialog so the clock never stays blocked."""
+        dialog = self.settings_dialog
+        if dialog is None or self.update_installing or self.external_settings_process is not None:
+            return
+        if self.previewing_adhan:
+            self._settings_idle_timer.start()
+            return
+        dialog.reject()
+
+    def eventFilter(self, watched, event):
+        if self.settings_dialog is not None and event.type() in (
+            QEvent.MouseButtonPress, QEvent.TouchBegin, QEvent.KeyPress, QEvent.Wheel
+        ):
+            self._settings_idle_timer.start()
+        return super().eventFilter(watched, event)
+
     @Slot()
     def open_settings(self):
         if self.settings_dialog is not None:
@@ -591,6 +627,12 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         dialog.check_update_button.setDisabled(self.actions.busy("update") or self.update_installing)
         dialog.update_status.setText(self.update_message)
         dialog.open()
+        dialog.raise_()
+        dialog.activateWindow()
+        # Watch for taps only while the dialog is open (an application-wide
+        # Python event filter would cost CPU on every paint of the animations).
+        QApplication.instance().installEventFilter(self)
+        self._settings_idle_timer.start()
         self._check_update_status(dialog)
 
     @Slot(int)
@@ -599,9 +641,11 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         if dialog is None:
             return
         self.settings_dialog = None
+        self._settings_idle_timer.stop()
+        QApplication.instance().removeEventFilter(self)
         dialog.deleteLater()
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-        self.showFullScreen()
+        self._ensure_stays_on_top(True)
+        self.activateWindow()
         if self.previewing_adhan:
             self.audio_player.stop()
             self.previewing_adhan = False
@@ -744,7 +788,7 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         dialog.setObjectName("touch_message_dialog")
         dialog.setWindowTitle(title)
         dialog.setModal(True)
-        dialog.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        dialog.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         screen = dialog.screen() or QApplication.primaryScreen()
         available_width = screen.availableGeometry().width() if screen else 1280
         dialog_width = min(980, round(available_width * 0.82))
@@ -901,10 +945,14 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
             max(metrics.horizontalAdvance(text) for text in ("AKTUELL", "GESPEICHERT", "VERALTET")) + 8
         )
         is_ten_inch = profile == "10 Zoll"
-        ornament_size = 370 if is_ten_inch else round(154 * scale)
+        # The artwork keeps its approved size; the widget is a little larger
+        # so the Adhan halo has room to fade out instead of being cut off.
+        artwork_size = 370 if is_ten_inch else round(154 * scale)
+        ornament_size = round(artwork_size * 1.12)
         self.islamic_ornament.setFixedSize(ornament_size, ornament_size)
-        self.time_panel.setMinimumHeight(ornament_size + (0 if is_ten_inch else 18))
-        self.quran_panel.setFixedHeight(132 if is_ten_inch else round(110 * scale))
+        self.islamic_ornament.set_artwork_fraction(artwork_size / ornament_size)
+        self.time_panel.setMinimumHeight(artwork_size + (0 if is_ten_inch else 18))
+        self.quran_panel.setFixedHeight(150 if is_ten_inch else round(110 * scale))
         self.clockPanel.set_particle_size(1.55 if is_ten_inch else 1.0)
         self.clockPanel.layout().setContentsMargins(24, 15, 24, 8 if is_ten_inch else 16)
         if is_ten_inch:
@@ -1050,8 +1098,9 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         # Allow the external window to receive touch/focus instead of keeping
         # the frameless kiosk or its modal dialog in front of it.
         dialog.setWindowModality(Qt.NonModal)
-        self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
-        self.showFullScreen()
+        self._settings_idle_timer.stop()
+        self._ensure_stays_on_top(False)
+        dialog.setWindowFlag(Qt.WindowStaysOnTopHint, False)
         dialog.show()
         process.start(command[0], command[1:])
 
@@ -1078,8 +1127,15 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
         if process is not None:
             self.external_settings_process = None
             process.deleteLater()
-        if self.settings_dialog is not None:
-            self.settings_dialog.wifi_button.setEnabled(True)
+        dialog = self.settings_dialog
+        if dialog is not None:
+            dialog.wifi_button.setEnabled(True)
+            # Bring the settings back in front once the system window is gone.
+            dialog.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            self._settings_idle_timer.start()
 
     @Slot()
     def refresh_data(self):
@@ -1339,7 +1395,9 @@ class PrayerTimeClockWindow(QMainWindow, Ui_MainWindow):
             if self.active_adhan_profile is not None
             else 0.0
         )
-        factor = 0.62 if target > self.adhan_visual_level else 0.22
+        # The profile is already smoothed; follow it closely so the ornament
+        # visibly reacts to each phrase of the Adhan.
+        factor = 0.85 if target > self.adhan_visual_level else 0.45
         self.adhan_visual_level += (target - self.adhan_visual_level) * factor
         if self.active_adhan_profile is None and self.adhan_visual_level < 0.005:
             self.adhan_visual_level = 0.0

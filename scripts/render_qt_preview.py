@@ -117,7 +117,8 @@ def main():
                 settle(app)
             normal = geometry(window)
             assert normal['islamic_ornament'][1] + normal['islamic_ornament'][3] <= normal['current_date'][1], 'Ornament overlaps date'
-            assert window.current_day_fajr_time.font().pixelSize() == window.next_day_fajr_time.font().pixelSize() == 64
+            assert window.current_day_fajr_time.font().pixelSize() == 64
+            assert window.next_day_fajr_time.font().pixelSize() == 50
             window.grab().save(str(output / 'prayerclock-normal.png'))
             red_state(window)
             settle(app)

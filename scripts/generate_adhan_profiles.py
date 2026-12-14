@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-INTERVAL_MS = 100
+INTERVAL_MS = 50
 SAMPLE_RATE = 8000
 
 
@@ -28,25 +28,53 @@ def decode_mono_samples(path):
 
 
 def create_profile(samples):
+    """Loudness envelope with real dynamics for the Adhan visualiser.
+
+    The previous profile normalised linear RMS to its 95th percentile and
+    compressed it twice, so almost the whole recording sat between 0.8 and
+    1.0 and the ornament barely moved. This version works in decibels and
+    spreads the range between quiet passages (15th percentile)
+    and the loudest syllables (99th percentile) over 0..1 and mixes in the
+    contrast to the surrounding 3 seconds, so single syllables stand out.
+    """
     frame_size = SAMPLE_RATE * INTERVAL_MS // 1000
-    raw_values = []
+    decibels = []
     for start in range(0, len(samples), frame_size):
         frame = samples[start:start + frame_size]
         if not frame:
             break
-        raw_values.append(math.sqrt(sum(value * value for value in frame) / len(frame)))
-    audible = sorted(value for value in raw_values if value > 0.001)
-    reference = audible[min(len(audible) - 1, round(len(audible) * 0.95))] if audible else 1.0
-    normalized = [min(1.0, value / max(reference, 0.001)) ** 0.72 for value in raw_values]
+        rms = math.sqrt(sum(value * value for value in frame) / len(frame))
+        decibels.append(20 * math.log10(max(rms, 1e-5)))
+    audible = sorted(value for value in decibels if value > -60)
+    if not audible:
+        return [0.0] * len(decibels)
+    floor = audible[round((len(audible) - 1) * 0.15)]
+    peak = audible[round((len(audible) - 1) * 0.99)]
+    span = max(peak - floor, 1.0)
+    global_level = [min(1.0, max(0.0, (value - floor) / span)) for value in decibels]
 
-    # A quick attack keeps syllables recognisable; the slower release prevents
-    # flashing between neighbouring syllables and creates calm breathing motion.
+    # Local contrast: compare each frame with its +-1.5 s neighbourhood so
+    # the syllables of a long, evenly loud phrase still stand out.
+    window = max(1, 1500 // INTERVAL_MS)
+    local_level = []
+    for index, value in enumerate(decibels):
+        neighbourhood = sorted(decibels[max(0, index - window):index + window + 1])
+        low = neighbourhood[round((len(neighbourhood) - 1) * 0.1)]
+        high = neighbourhood[round((len(neighbourhood) - 1) * 0.95)]
+        local = (value - low) / max(high - low, 3.0)
+        local_level.append(min(1.0, max(0.0, local)) if value > floor else 0.0)
+    normalized = [
+        (0.55 * g + 0.45 * l) ** 1.3 for g, l in zip(global_level, local_level)
+    ]
+
+    # Fast attack so every syllable is visible, moderate release so the
+    # light flickers with the voice instead of flashing on and off.
     smoothed = []
     current = 0.0
     for target in normalized:
-        factor = 0.48 if target > current else 0.18
+        factor = 0.8 if target > current else 0.35
         current += (target - current) * factor
-        smoothed.append(round(current, 4))
+        smoothed.append(round(current, 3))
     return smoothed
 
 

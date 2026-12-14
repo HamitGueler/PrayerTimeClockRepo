@@ -2,7 +2,7 @@ import math
 from PyViews.QuranQuotePanel import QuranQuotePanel
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
 from PySide6.QtWidgets import (
     QProgressBar,
     QFrame,
@@ -22,6 +22,9 @@ from PySide6.QtWidgets import (
 class IslamicGirihOrnament(QWidget):
     """Curved Islamic mandala inspired by carved arabesque and illuminated girih."""
 
+    IDLE_FRAME_MS = 80
+    ADHAN_FRAME_MS = 33  # ~30 fps while the Adhan plays, so the light follows the voice
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(154, 154)
@@ -30,13 +33,17 @@ class IslamicGirihOrnament(QWidget):
         self._critical_warning = False
         self._celebration = False
         self._audio_level = 0.0
+        self._halo_level = 0.0
         self._speed_multiplier = 1.0
         self._reaction_strength = 1.0
+        # Share of the widget used by the artwork; the rest is room for the
+        # Adhan halo so it can fade out softly instead of being cut off.
+        self._artwork_fraction = 1.0
         self._animation_clock = QElapsedTimer()
         self._animation_clock.start()
         self._animation_timer = QTimer(self)
         self._animation_timer.timeout.connect(self.update)
-        self._animation_timer.start(80)
+        self._animation_timer.start(self.IDLE_FRAME_MS)
 
     @staticmethod
     def _star(center, outer_radius, inner_radius, points=12, rotation=-math.pi / 2):
@@ -66,7 +73,7 @@ class IslamicGirihOrnament(QWidget):
         # The approved SVG is drawn in a 138 x 138 ornament coordinate system
         # (outer circle r=69) and displayed at 154 px.  Keep those coordinates
         # instead of approximating the shapes from the widget radius.
-        scale = min(self.width(), self.height()) / 154.0
+        scale = self._artwork_scale()
         radius = 69.0 * scale
         if self._critical_warning:
             gold, pale_gold = QColor(255, 121, 134, 218), QColor(255, 161, 169, 224)
@@ -197,10 +204,8 @@ class IslamicGirihOrnament(QWidget):
             }
         painter = QPainter(self)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        level = min(1.8, (self._audio_level ** 0.72) * self._reaction_strength)
+        level = min(1.8, self._audio_level * self._reaction_strength)
         seconds = self._animation_clock.elapsed() / 1000.0
-        # Calm, but a little more perceptible than before. The approved ring
-        # geometry stays unchanged; only the duration of each revolution changes.
         rotations = (
             # Keep the approved resting geometry at its original size. The
             # middle and inner artwork already has enough transparent margin
@@ -213,34 +218,8 @@ class IslamicGirihOrnament(QWidget):
             ("inner", seconds * self._speed_multiplier * 360.0 / 109.0, 0.24),
         )
         center = QPointF(self.width() / 2, self.height() / 2)
-        if level > 0.001:
-            # Clip the halo to the area outside the ornament. The base is
-            # intentionally translucent, so drawing behind it alone would
-            # still let light bleed into the inner rings.
-            ornament_radius = min(self.width(), self.height()) * (69.0 / 154.0)
-            outer_halo_area = QPainterPath()
-            outer_halo_area.addRect(QRectF(self.rect()))
-            outer_halo_area.addEllipse(center, ornament_radius, ornament_radius)
-            outer_halo_area.setFillRule(Qt.OddEvenFill)
-            painter.save()
-            painter.setClipPath(outer_halo_area)
-            # Spread the light across the transparent margin around the
-            # ornament.  The previous 7 px reach was barely visible on the
-            # physical 10-inch display; these wider, softer rings make the
-            # outward halo obvious without washing light into the artwork.
-            halo_scale = min(self.width(), self.height()) / 370.0
-            for offset, alpha, width in (
-                (0.0, 138, 8.0),
-                (6.0, 104, 7.0),
-                (12.0, 72, 5.0),
-                (18.0, 38, 3.0),
-            ):
-                glow = QColor(255, 233, 170, min(255, round(alpha * level)))
-                painter.setPen(QPen(glow, width * halo_scale))
-                painter.setBrush(Qt.NoBrush)
-                radius = ornament_radius + offset * halo_scale
-                painter.drawEllipse(center, radius, radius)
-            painter.restore()
+        if self._halo_level > 0.003:
+            self._paint_halo(painter, center)
         painter.drawPixmap(0, 0, self._layer_cache["base"])
         for layer, angle, response in rotations:
             painter.save()
@@ -253,11 +232,62 @@ class IslamicGirihOrnament(QWidget):
             painter.drawPixmap(0, 0, self._layer_cache[layer])
             painter.restore()
 
+    def _artwork_scale(self):
+        return min(self.width(), self.height()) * self._artwork_fraction / 154.0
+
+    def _paint_halo(self, painter, center):
+        """Soft, strong light around the ornament that fades out to the edge.
+
+        The halo is clipped to the area outside the artwork, so the rings stay
+        legible. Its brightness follows the voice; its reach breathes with it.
+        """
+        ornament_radius = 69.0 * self._artwork_scale()
+        max_radius = min(self.width(), self.height()) / 2.0
+        intensity = min(1.0, self._halo_level * self._reaction_strength)
+        reach = ornament_radius + max(4.0, (max_radius - ornament_radius) * (0.7 + 0.3 * intensity))
+        outside = QPainterPath()
+        outside.addRect(QRectF(self.rect()))
+        outside.addEllipse(center, ornament_radius - 0.5, ornament_radius - 0.5)
+        outside.setFillRule(Qt.OddEvenFill)
+        gradient = QRadialGradient(center, reach)
+        edge = ornament_radius / reach
+        warm = QColor(255, 120, 130) if self._critical_warning else QColor(255, 226, 150)
+        for stop, alpha in ((edge, 235), (edge + (1 - edge) * 0.18, 170),
+                            (edge + (1 - edge) * 0.45, 80), (1.0, 0)):
+            color = QColor(warm)
+            color.setAlpha(round(alpha * intensity))
+            gradient.setColorAt(min(1.0, stop), color)
+        painter.save()
+        painter.setClipPath(outside)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(gradient)
+        painter.drawEllipse(center, reach, reach)
+        painter.restore()
+
+    def set_artwork_fraction(self, fraction):
+        fraction = max(0.5, min(1.0, float(fraction)))
+        if abs(fraction - self._artwork_fraction) < 0.001:
+            return
+        self._artwork_fraction = fraction
+        self._layer_cache = None
+        self.update()
+
     def set_audio_level(self, level):
         level = max(0.0, min(1.0, float(level)))
-        if abs(self._audio_level - level) < 0.002:
+        if abs(self._audio_level - level) < 0.002 and (level > 0.0 or self._halo_level <= 0.003):
             return
         self._audio_level = level
+        # The halo jumps up with the voice and fades out slowly afterwards.
+        if level >= self._halo_level:
+            self._halo_level = level
+        else:
+            self._halo_level += (level - self._halo_level) * 0.12
+            if self._halo_level < 0.003:
+                self._halo_level = 0.0
+        active = level > 0.0 or self._halo_level > 0.0
+        frame = self.ADHAN_FRAME_MS if active else self.IDLE_FRAME_MS
+        if self._animation_timer.interval() != frame:
+            self._animation_timer.setInterval(frame)
         self.update()
 
     def set_animation_speed(self, multiplier):
