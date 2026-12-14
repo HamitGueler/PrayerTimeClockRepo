@@ -13,8 +13,12 @@ Diyanet-Ausfällen mit einem datumsscharfen 7-Tage-Fallback weiter.
 
 - Aktuelle Uhrzeit, deutsches Datum und Standort Berlin
 - Gebetszeiten für heute und morgen
-- Countdown bis zum nächsten Gebet
-- Hervorhebung des aktuell eingetretenen Gebets
+- Countdown bis zum nächsten Gebet mit Fortschrittsbalken seit dem letzten Gebet
+- Hervorhebung des aktuell eingetretenen Gebets und des nächsten Gebets
+  (Hinweise „JETZT“ und „IN h:mm H“)
+- Sonnenaufgang (Shuruq) ist markiert und beendet die Fajr-Zeit
+- Kurze, bekannte Koranverse (über 100) im täglichen Wechsel
+- Ornament reagiert während des Adhān auf die Lautstärke, mit weichem Lichtschein
 - Berechnung und Anzeige der islamischen Mitternacht
 - Hijri-Datum mit Hinweisen auf besondere islamische Tage und Monate
 - Hinweise auf empfohlene Fastentage, unter anderem montags, donnerstags und
@@ -239,9 +243,25 @@ Start einmalig.
 - Lautsprecher über HDMI oder einen vom Betriebssystem bereitgestellten
   Audioausgang
 
-Ein 10,1-Zoll-Display mit 1920 × 1200 Pixeln funktioniert mit dem
-10-Zoll-Profil. Beim Raspberry Pi 4 wird für das Bild ein
-Micro-HDMI-auf-HDMI-Kabel benötigt.
+### Aktuell verbautes Gerät
+
+Die Uhr läuft im Einsatz auf diesem Aufbau, auf den das Layout abgestimmt ist:
+
+| Bauteil | Angabe |
+| --- | --- |
+| Rechner | Raspberry Pi 4 Model B oder neuer |
+| Display | 10,1 Zoll Touchdisplay, 1920 × 1200 Pixel, HDMI + USB-Touch |
+| Displayprofil in der App | **10 Zoll** (Skalierung 1,42) |
+| Kabel | Micro-HDMI auf HDMI |
+| Betriebssystem | Raspberry Pi OS (Desktop) mit NetworkManager |
+| Branch | `NewClockVersion` (In-App-Updates holen nur diesen Branch) |
+
+Auf diesem Display hat die Hauptuhr 198 px, die heutigen Gebetszeiten 64 px,
+die morgigen 50 px und das Ornament 370 px. Nach einer Neuinstallation in den
+Einstellungen einmal das Profil „10 Zoll“ wählen, Standard ist „7 Zoll“.
+
+Damit keine Systemdialoge über der Uhr erscheinen, einmalig
+`bash scripts/kiosk-setup.sh` ausführen (siehe [KIOSK_SETUP.md](KIOSK_SETUP.md)).
 
 ## Installation
 
